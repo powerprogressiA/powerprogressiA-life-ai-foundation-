@@ -1,0 +1,6 @@
+numpy>=1.24
+scipy
+opencv-python-headless
+pytest
+requests
+python-dotenv
