@@ -4,3 +4,142 @@ opencv-python-headless
 pytest
 requests
 python-dotenv
+#!/usr/bin/env bash
+set -euo pipefail
+
+# === Configuration ===
+# Replace these if you want different targets
+REPO_URL="${1:-https://github.com/powerprogressiA/powerprogressiA-life-ai-foundation-.git}"
+REPO_DIR="${HOME}/life-ai-foundation"
+THIRD_PARTY_DIR="${HOME}/third_party_repos"
+
+# Short list of curated repos (comment out any you don't want)
+REPOS=(
+  "https://github.com/huggingface/transformers.git"
+  "https://github.com/huggingface/datasets.git"
+  "https://github.com/langchain-ai/langchain.git"
+  "https://github.com/ggerganov/llama.cpp.git"
+  "https://github.com/oobabooga/text-generation-webui.git"
+  "https://github.com/ultralytics/ultralytics.git"
+  "https://github.com/mne-tools/mne-python.git"
+  "https://github.com/MIT-LCP/wfdb-python.git"
+  "https://github.com/neuropsychology/NeuroKit.git"
+  "https://github.com/braindecode/braindecode.git"
+  "https://github.com/tomojitakasu/RTKLIB.git"
+  "https://github.com/arduino/arduino-cli.git"
+)
+
+echo "== 1) Update apt and install base packages =="
+sudo apt update
+sudo apt install -y \
+  git curl wget build-essential ca-certificates gnupg lsb-release \
+  python3 python3-venv python3-dev python3-pip pkg-config \
+  libglib2.0-0 libsm6 libxext6 libxrender1 libsndfile1 unzip
+
+echo "== 2) Install Docker (if missing) =="
+if ! command -v docker >/dev/null 2>&1; then
+  curl -fsSL https://get.docker.com -o /tmp/get-docker.sh
+  sudo sh /tmp/get-docker.sh
+  rm -f /tmp/get-docker.sh
+  sudo usermod -aG docker "$USER" || true
+  echo "Docker installed. You may need to log out and back in (or run 'newgrp docker') for group changes to take effect."
+else
+  echo "Docker already installed"
+fi
+
+echo "== 3) Install Node.js LTS (20.x) and npm =="
+if ! command -v node >/dev/null 2>&1; then
+  curl -fsSL https://deb.nodesource.com/setup_20.x | sudo -E bash -
+  sudo apt install -y nodejs
+else
+  echo "Node already installed: $(node --version)"
+fi
+
+echo "== 4) Install Rust toolchain (rustup) =="
+if ! command -v rustup >/dev/null 2>&1; then
+  curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+  # Load cargo env for current shell
+  source "${HOME}/.cargo/env"
+else
+  echo "rustup already installed"
+fi
+
+echo "== 5) Install Arduino CLI (optional) =="
+if ! command -v arduino-cli >/dev/null 2>&1; then
+  curl -fsSL https://raw.githubusercontent.com/arduino/arduino-cli/master/install.sh | sh
+  echo "arduino-cli installed - make sure ~/bin is in your PATH if needed"
+else
+  echo "arduino-cli present"
+fi
+
+echo "== 6) Clone your repo (or pull if exists) =="
+if [ -d "${REPO_DIR}" ]; then
+  echo "Repo dir ${REPO_DIR} exists — pulling latest"
+  cd "${REPO_DIR}"
+  git pull --ff-only || true
+else
+  git clone "${REPO_URL}" "${REPO_DIR}"
+  cd "${REPO_DIR}"
+fi
+
+echo "== 7) Create Python venv and install project and dev deps =="
+python3 -m venv .venv
+# activate for this script
+# shellcheck source=/dev/null
+. .venv/bin/activate
+python -m pip install --upgrade pip setuptools wheel
+
+# Install the project as editable if pyproject/setup exists, else skip
+if [ -f pyproject.toml ] || [ -f setup.cfg ]; then
+  # try extras (cv,bio,llm) but fall back to core if optional deps fail
+  pip install -e ".[cv,bio,llm]" >/dev/null 2>&1 || pip install -e . >/dev/null 2>&1 || true
+else
+  echo "No pyproject/setup.cfg found in ${REPO_DIR} — skipping editable install"
+fi
+
+# developer tools (use dev-requirements.txt if present)
+if [ -f dev-requirements.txt ]; then
+  pip install -r dev-requirements.txt
+else
+  pip install pre-commit black isort flake8 mypy pytest pytest-cov aiohttp python-dotenv
+fi
+
+# Install pre-commit hooks
+pre-commit install || true
+
+echo "== 8) Build Node/Rust examples if present =="
+if [ -d "examples/node" ]; then
+  (cd examples/node && npm install) || true
+fi
+if [ -d "examples/rust" ]; then
+  (cd examples/rust && command -v cargo >/dev/null 2>&1 && cargo build) || true
+fi
+
+echo "== 9) Clone curated third-party repos (into ${THIRD_PARTY_DIR}) =="
+mkdir -p "${THIRD_PARTY_DIR}"
+cd "${THIRD_PARTY_DIR}"
+for r in "${REPOS[@]}"; do
+  name="$(basename "${r}" .git)"
+  if [ -d "${name}" ]; then
+    echo "Skipping ${name} (already cloned)"
+  else
+    echo "Cloning ${r}..."
+    # skip extremely large ones by user choosing - uncomment lines in REPOS to include
+    git clone --depth 1 "${r}" || echo "Warning: clone failed for ${r}"
+  fi
+done
+
+echo "== 10) Post-install notes =="
+echo "Repository root: ${REPO_DIR}"
+echo "Activate venv for work: cd ${REPO_DIR} && source .venv/bin/activate"
+echo "Run tests: PYTHONPATH=./src pytest -q"
+echo "Run main demo: python src/main.py"
+echo "Run async demo: python scripts/async_demo.py"
+echo "Generate dataset: python scripts/generate_dataset.py --path datasets/sim_eeg --subjects 3 --epochs 5"
+echo "Node example: cd examples/node && npm start"
+echo "Rust example: cd examples/rust && cargo run"
+echo "If you installed Docker, logout/login or run: newgrp docker"
+
+
+echo "Done."
+
